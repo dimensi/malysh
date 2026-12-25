@@ -1050,10 +1050,14 @@ final class AppStore {
             }
         } catch {
             handleStoreLaunchFailure(error)
+            await flushWidgetSnapshot()
         }
     }
 
     private func handleStoreLaunchFailure(_ error: Error) {
+        if !persistence.isLoaded {
+            outputCoordinator.immediately { refreshWidgetSnapshot(forceTimelineReload: true) }
+        }
         if persistence.isStoreAuthorizationUnavailable {
             cloudRequestRevision = UUID()
             hasRuntimeCloudRequest = false
@@ -4373,6 +4377,11 @@ final class AppStore {
         guard journal.targets.first(where: { $0.id == targetID })?.phase == .prepared else { return }
         do {
             try await verifyCloudDeletionRelay(owner, target: original)
+            // Leave the journal prepared across all network preflight waits.
+            // Only the actual purge can have an indeterminate outcome.
+            guard try await observeCloudDeletionTarget(original) == .sameTargetPresent
+            else { throw Persistence.Failure.diaryChanged }
+            try validateDeletionIdentity(owner)
         } catch {
             try await rejectUnsentCloudTarget(targetID, journal: &journal, owner: owner)
             if journal.targets.first(where: { $0.id == targetID })?.phase == .confirmed {
@@ -4852,11 +4861,14 @@ final class AppStore {
         try diaryDeletionJournal.removeCompleted(journal)
         pendingDiaryDeletion = false
         scheduleHealthRevocationCleanup()
-        // Expiry or a fence prevents new claims, but does not confirm closure of
-        // previously sent Live Activities. This survives a later zone retry.
-        let unconfirmed = journal.targets.contains { $0.relay == .expired || $0.relay == .fenced }
+        // A final roster stops the family, but unregister acknowledges only
+        // this installation's cards. No operation here closes the guests' cards.
+        let unconfirmed = journal.targets.contains {
+            $0.roster == .completed || $0.relay == .expired || $0.relay == .fenced
+        }
         guard partial || unconfirmed else { return }
-        let failure: Persistence.Failure = unconfirmed ? .diaryDeletionCardsUnconfirmed : .diaryDeletionPartial
+        // A cancelled or newly discovered diary may still deliver notifications.
+        let failure: Persistence.Failure = partial ? .diaryDeletionPartial : .diaryDeletionCardsUnconfirmed
         if ready {
             throw failure
         }

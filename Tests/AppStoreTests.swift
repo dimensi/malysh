@@ -368,11 +368,17 @@ final class AppStoreTests: XCTestCase {
 
         let resumed = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
         resumed.storeAccountProvider = { "account-B" }
-        let store = AppStore(persistence: resumed)
+        let cache = WidgetSnapshotStore(directory: directory.appendingPathComponent("Widget"))
+        _ = try cache.write(WidgetSnapshot(baby: baby, events: []))
+        XCTAssertEqual(try cache.read()?.babyID, baby.id)
+        let store = AppStore(persistence: resumed, widgetSnapshotStore: cache)
         store.requestCloud(true)
         await store.load(checkCloudAccount: false)
         XCTAssertFalse(store.ready)
         XCTAssertFalse(store.cloudRequested)
+        let cleared = try XCTUnwrap(cache.read())
+        XCTAssertNil(cleared.babyID)
+        XCTAssertNil(cleared.babyName)
         XCTAssertEqual(try Data(contentsOf: proofURL), proof)
         resumed.handleAccountChanged()
         resumed.storeAccountProvider = { "account-A" }
@@ -1279,9 +1285,20 @@ final class AppStoreTests: XCTestCase {
             XCTAssertTrue(versionProbe.purges.isEmpty)
             XCTAssertTrue(versionProbe.cancelledHealth.isEmpty)
             versionProbe.failHealthProtocol = false
+            restarted.errorMessage = nil
+            versionProbe.checkPreflight = {
+                let disk = try XCTUnwrap(DiaryDeletionJournalStore(directory: directory).load())
+                XCTAssertEqual(disk.targets.first?.phase, .prepared)
+                XCTAssertEqual(disk.targets.first?.health, .completed)
+            }
             try await restarted.runCloudDiaryDeletionForTesting(versionPending, owner: owner, create: false)
+            XCTAssertNil(versionProbe.checkPreflight)
             XCTAssertNil(try DiaryDeletionJournalStore(directory: directory).load())
             XCTAssertEqual(versionProbe.committedHealth, [uncertain.id])
+            XCTAssertEqual(
+                restarted.errorMessage,
+                Persistence.Failure.diaryDeletionCardsUnconfirmed.localizedDescription
+            )
 
             // DR: a delayed prepare can race the status read. Do not advance
             // the journal until the exact abandonment receipt is durable.
@@ -2304,6 +2321,7 @@ final class AppStoreTests: XCTestCase {
         var cancelledHealth: [UUID] = []
         var notSent: Set<UUID> = []
         var failObservationAfterNotSent = false
+        var checkPreflight: (() throws -> Void)?
         var failNextObservation = false
         var resetIsComplete = true
         var loseCancellationAck = false
@@ -2323,6 +2341,8 @@ final class AppStoreTests: XCTestCase {
                     guard owner.identity.account == self.account else { throw Persistence.Failure.diaryChanged }
                 },
                 observe: { target in
+                    try self.checkPreflight?()
+                    self.checkPreflight = nil
                     if self.failNextObservation {
                         self.failNextObservation = false
                         throw HealthSyncError.network

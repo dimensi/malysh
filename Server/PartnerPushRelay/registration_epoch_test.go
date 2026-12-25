@@ -172,7 +172,19 @@ func TestRegistrationEpochExpiryRetainsProofForRotation(t *testing.T) {
 	post(t, f.server, "/v2/devices/abandon", epoch, 2, 204)
 	post(t, f.server, "/v2/devices", f.guest, 2, 401)
 	f.now = f.now.Add(deviceTTL)
-	post(t, f.server, "/v2/devices/abandon", epoch, 2, 401)
+	post(t, f.server, "/v2/devices/abandon", epoch, 2, 204)
+	other := epoch
+	other.EpochID = "30000000-0000-4000-8000-000000000099"
+	post(t, f.server, "/v2/devices/abandon", other, 2, 401)
+
+	// No early abandon: the client missed the entire installation TTL.
+	offline := newExactFixture(t)
+	offline.now = offline.now.Add(2*deviceTTL + time.Minute)
+	post(t, offline.server, "/v2/devices/abandon", epoch, 1, 401)
+	wrong := epoch
+	wrong.IssuedAt++
+	post(t, offline.server, "/v2/devices/abandon", wrong, 2, 409)
+	post(t, offline.server, "/v2/devices/abandon", epoch, 2, 204)
 }
 
 // PR / DR: a lost completed unregister ACK remains provable across the epoch

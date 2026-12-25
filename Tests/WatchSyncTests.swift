@@ -892,7 +892,8 @@ final class WatchSyncTests: XCTestCase {
     func testRedactedSnapshotClearsOldDiaryAndKeepsPendingOperation() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let persistence = Persistence(inMemory: true)
+        let persistence = Persistence(directory: directory)
+        defer { closeStores(persistence) }
         let store = AppStore(persistence: persistence)
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Частный дневник", birthDate: nil)
@@ -901,7 +902,8 @@ final class WatchSyncTests: XCTestCase {
         var watch = WatchLocalState()
         let initial = try sync.snapshot()
         watch.receive(initial)
-        let operation = WatchOperation(babyID: babyID, action: .diaper(.wet))
+        var operation = WatchOperation(babyID: babyID, action: .diaper(.wet))
+        operation.rootURI = try XCTUnwrap(initial.diaries.first?.rootURI)
         try watch.enqueue(operation)
 
         let redacted = try sync.redactedSnapshot()
@@ -913,6 +915,19 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(watch.diaries.isEmpty)
         XCTAssertTrue(watch.isResolvingSelectedDiary)
         XCTAssertEqual(watch.pending, [operation])
+
+        let original = try XCTUnwrap(store.baby)
+        let context = persistence.container.viewContext
+        try context.delete(XCTUnwrap(persistence.babyObject(id: babyID)))
+        try context.save()
+        try persistence.saveBaby(original)
+        try await store.refresh()
+        let replacement = try sync.snapshot()
+        XCTAssertNotEqual(replacement.diaries.first?.rootURI, operation.rootURI)
+        watch.receive(replacement)
+        XCTAssertTrue(try XCTUnwrap(watch.selectedDiary).events.isEmpty)
+        XCTAssertEqual(try sync.receive(operation).rejection, .diaryUnavailable)
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
     }
 
     // H: the Watch command path reads only the target and active timers, not the whole diary.

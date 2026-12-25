@@ -900,6 +900,8 @@ final class HealthSyncController {
         _ session: Session, optimistic: Bool = false, decision: (Conflict, Bool)? = nil
     ) async throws -> Bool {
         guard let existing = key else { return false }
+        readOnly = readOnly || session.store.isReadOnly
+        guard !readOnly || decision == nil else { throw HealthSyncError.permission }
         let wasRotating = rotating
         try await recoverRotation(session, key: existing)
         guard let key else { return false }

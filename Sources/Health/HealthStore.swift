@@ -205,6 +205,10 @@ final class HealthStore {
         try await storage.clearOrphanedRecoveryReceipt()
     }
 
+    var isReadOnly: Bool {
+        access?.writable == false
+    }
+
     func syncState(channel: String, epoch: UUID) async throws -> HealthSyncState {
         let access = try readyAccess(epoch: epoch)
         let state: HealthSyncState = try await enqueueWrite {

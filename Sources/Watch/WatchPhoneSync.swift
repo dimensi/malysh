@@ -78,6 +78,7 @@ final class WatchPhoneSync {
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
                                    supportsStoolDetails: true, birthDay: baby.watchBirthDay,
                                    includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
+            diary.rootURI = try store.persistence.babyObject(id: baby.id)?.objectID.uriRepresentation()
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -244,6 +245,11 @@ final class WatchPhoneSync {
     /// Returns the authoritative events only when the timer no longer matches the command.
     private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
         try requireWritableDiary(operation.babyID)
+        if let root = operation.rootURI,
+           try store.persistence.babyObject(id: operation.babyID)?.objectID.uriRepresentation() != root
+        {
+            throw WatchRejection.diaryUnavailable
+        }
         if case .stoolDetails = operation.action {
             try applyStoolDetails(operation, author: author)
             return nil

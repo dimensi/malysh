@@ -61,6 +61,8 @@ func closedEpochKey(input installationRequest, secretHash, epochID string) strin
 type closedEpochReceipt struct {
 	Participant string `json:"participant"`
 	IssuedAt    int64  `json:"issuedAt"`
+	// Zero means explicitly closed; otherwise the original server deadline.
+	Deadline time.Time `json:"deadline"`
 }
 
 // Keep bounded proof of a confirmed epoch after its device permissions expire,
@@ -130,7 +132,7 @@ func (r *relay) bootstrapRegistrationEpoch(ctx context.Context, req epochBootstr
 		if err != nil {
 			return err
 		}
-		if fenced {
+		if fenced && !closed.Deadline.After(now) {
 			return errConflict
 		}
 		var retirement string
@@ -165,6 +167,8 @@ func (r *relay) bootstrapRegistrationEpoch(ctx context.Context, req epochBootstr
 			if len(install.Families) != 0 || len(install.Cleanup) != 0 || len(install.PendingUnregister) != 0 {
 				return errConflict
 			}
+		} else if fenced {
+			return errUnauthorized
 		} else {
 			install = installation{SecretHash: auth.hash, Participant: access.Current, Families: make(map[string]string)}
 		}
@@ -174,12 +178,18 @@ func (r *relay) bootstrapRegistrationEpoch(ctx context.Context, req epochBootstr
 		}
 		expires := now.Add(deviceTTL)
 		install.Epoch = &registrationEpoch{ID: req.EpochID, IssuedAt: req.IssuedAt, ExpiresAt: expires}
-		return tx.save(req.key(), epochStorageExpiry(install.Epoch), install)
+		if err := tx.save(req.key(), epochStorageExpiry(install.Epoch), install); err != nil {
+			return err
+		}
+		// Retain only the authenticated epoch coordinates and expiry, not
+		// tokens, delivery permissions or the installation's family index.
+		return tx.save(closedEpochKey(req.installationRequest, auth.hash, req.EpochID), time.Time{},
+			closedEpochReceipt{Participant: access.Current, IssuedAt: req.IssuedAt, Deadline: expires})
 	})
 }
 
 // abandonEpoch closes a confirmed exact epoch only if it has no live
-// registrations. Its bounded marker fences in-flight bootstrap retries.
+// registrations. Its receipt also fences in-flight bootstrap retries.
 func (r *relay) abandonEpoch(ctx context.Context, req epochBootstrapRequest, auth credentials) error {
 	if !req.signedRequest.valid() || !validUUID(req.EpochID) || req.IssuedAt <= 0 ||
 		(req.Roster != nil && req.Roster.Revoked) {
@@ -221,16 +231,22 @@ func (r *relay) abandonEpoch(ctx context.Context, req epochBootstrapRequest, aut
 		if err != nil {
 			return err
 		}
-		if found {
+		hasProof := found
+		if hasProof {
 			if closed.Participant != participant || closed.IssuedAt != req.IssuedAt {
 				return errConflict
 			}
-			return nil
+			if closed.Deadline.IsZero() {
+				return nil
+			}
 		}
 		var install installation
 		found, err = tx.load(req.key(), now, &install)
 		if err != nil {
 			return err
+		}
+		if !found && hasProof && !closed.Deadline.After(now) {
+			return nil
 		}
 		if !found || !install.matches(auth.hash) || install.Participant != participant {
 			// Missing installation state is not proof that an old remote
@@ -259,7 +275,7 @@ func (r *relay) abandonEpoch(ctx context.Context, req epochBootstrapRequest, aut
 		if err := tx.save(req.key(), expires, install); err != nil {
 			return err
 		}
-		return tx.save(key, now.Add(time.Hour), closedEpochReceipt{Participant: participant, IssuedAt: req.IssuedAt})
+		return tx.save(key, time.Time{}, closedEpochReceipt{Participant: participant, IssuedAt: req.IssuedAt})
 	})
 }
 

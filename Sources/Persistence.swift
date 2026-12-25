@@ -476,6 +476,7 @@ final class Persistence {
                 cloudStartupError = nil
                 return
             }
+            try await verifyMirroringReconnect(enabled: enabled)
             if container.viewContext.hasChanges {
                 try container.viewContext.save()
             }
@@ -505,6 +506,15 @@ final class Persistence {
             }
             throw switchError
         }
+    }
+
+    /// The cached identity authorizes this offline session, not a new
+    /// mirroring connection. Do not detach on transient failure.
+    private func verifyMirroringReconnect(enabled: Bool) async throws {
+        guard enabled else { return }
+        let currentGeneration = generation
+        let current = try await storeAccountProvider()
+        try requireLiveStoreAccount(current, generation: currentGeneration)
     }
 
     private func loadBeforeSwitchIfNeeded(to enabled: Bool) async throws {

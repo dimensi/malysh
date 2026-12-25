@@ -571,7 +571,8 @@ extension Persistence {
         let underlying: Error
     }
 
-    /// The durable journal must already record this exact target as in-flight.
+    /// The caller just verified the target and recorded it in-flight. Do not
+    /// suspend again before handing the request to Core Data.
     func purgeCloudDeletionTarget(_ target: DiaryDeletionJournal.Target) async throws {
         let generation = generation
         let ownership = confirmedStoreOwnership
@@ -579,9 +580,6 @@ extension Persistence {
         let zone: CKRecordZone.ID
         let store: NSPersistentStore
         do {
-            guard try await observeCloudDeletionTarget(target) == .sameTargetPresent else {
-                throw Failure.diaryChanged
-            }
             try requireStoreGeneration(generation)
             guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken,
                   let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,

@@ -47,6 +47,9 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             guard diary.canWrite else { return diary }
             let now = Date()
             for operation in pending where operation.babyID == diary.id {
+                if let root = operation.rootURI, root != diary.rootURI {
+                    continue
+                }
                 if operation.action.createsEvent,
                    diary.events.contains(where: { $0.id == operation.eventID })
                    || diary.statisticsWindow?.entries.contains(where: { $0.id == operation.eventID }) == true

@@ -269,9 +269,21 @@ final class PersistenceTests: XCTestCase {
         try initial.recordCloudRequest(false)
         XCTAssertEqual(try Data(contentsOf: proofURL), proofBeforeRecovery)
         try FileManager.default.removeItem(at: recovery)
-        for store in initial.container.persistentStoreCoordinator.persistentStores {
-            try initial.container.persistentStoreCoordinator.remove(store)
-        }
+        try await initial.switchCloud(to: false)
+        initial.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        do {
+            try await initial.switchCloud(to: true)
+            XCTFail("Cached A cannot authorize a fresh mirroring connection")
+        } catch Persistence.Failure.accountUnavailable {}
+        XCTAssertFalse(initial.cloudEnabled)
+        XCTAssertEqual(try initial.babies(), [baby])
+        initial.storeAccountProvider = { "account-B" }
+        do {
+            try await initial.switchCloud(to: true)
+            XCTFail("Account B cannot attach A before CKAccountChanged")
+        } catch Persistence.Failure.accountUnavailable {}
+        XCTAssertFalse(initial.isLoaded)
+        await initial.waitForAccountInvalidation()
 
         let other = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
         let otherContainer = other.container

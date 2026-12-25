@@ -453,6 +453,24 @@ import XCTest
             pair.second.controller.retry()
             try await waitForCheckpoint(pair.second, version: 5, records: [ownerUpdate, unsent])
 
+            // A native read-only decision predates any relay rejection. Keep
+            // the unsent edit but still consume the owner's deletion.
+            pair.first.controller.retry()
+            try await waitForCheckpoint(pair.first, version: 5, records: [ownerUpdate, unsent])
+            try await pair.first.store.delete(ownerUpdate)
+            pair.first.controller.retry()
+            try await waitForCheckpoint(pair.first, version: 6, records: [unsent])
+            try await pair.second.store.save([edit(unsent, title: "Offline")])
+            let offline = try XCTUnwrap(pair.second.store.records.first { $0.id == unsent.id })
+            let beforeReadOnly = await pair.server.pushVersions
+            pair.second.store.bind(babyID: unsent.babyID, scope: "partner", writable: false)
+            await pair.second.store.waitForLoad()
+            pair.second.controller.bind(store: pair.second.store, context: pair.second.context)
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 6, records: [offline], baseline: [unsent])
+            let afterReadOnly = await pair.server.pushVersions
+            XCTAssertEqual(afterReadOnly, beforeReadOnly)
+
             await pair.server.rejectPartner(with: .rosterExpired)
             pair.second.controller.setActive(true)
             try await until("automatic refresh observes an expired roster without disconnecting") {
@@ -468,7 +486,7 @@ import XCTest
             }
             XCTAssertFalse(pair.second.controller.connected)
             XCTAssertEqual(HealthSyncMerge.ordered(pair.second.store.records),
-                           HealthSyncMerge.ordered([ownerUpdate, unsent]))
+                           HealthSyncMerge.ordered([offline]))
             pair.second.controller.bind(store: pair.second.store, context: nil)
             pair.second.controller.bind(store: pair.second.store, context: pair.second.context)
             XCTAssertFalse(pair.second.controller.connected, "Confirmed revocation removes the persisted key")
